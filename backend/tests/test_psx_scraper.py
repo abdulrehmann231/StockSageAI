@@ -16,6 +16,7 @@ import pytest
 
 from scrapers.psx_prices import (
     _extract_52w_range,
+    _extract_free_float,
     _parse_range_text,
     _read_all_stats,
     _to_float,
@@ -197,6 +198,85 @@ class TestRead52wRange:
         low, high = _read_52w_range(mock_page, "NESTLE")
         assert low == 6402.02
         assert high == 10524.97
+
+
+class TestExtractFreeFloat:
+    """Tests for _extract_free_float duplicate-label handling.
+
+    PSX lists 'Free Float' twice under the same label (absolute shares and a
+    percentage). _read_all_stats keys by normalized label, so one of the two
+    entries is dropped from the stats dict — the helper must re-scan the live
+    page to recover it.
+    """
+
+    @staticmethod
+    def _page_with_free_float(entries):
+        """Build a mock page whose .stats_item elements yield ``entries``.
+
+        ``entries`` is a list of (label, value) tuples.
+        """
+        mock_page = MagicMock()
+
+        def make_item(label, value):
+            item = MagicMock()
+            label_elem = MagicMock()
+            label_elem.text_content.return_value = label
+            value_elem = MagicMock()
+            value_elem.text_content.return_value = value
+
+            def locator(selector):
+                loc = MagicMock()
+                loc.first = label_elem if selector == ".stats_label" else value_elem
+                return loc
+
+            item.locator.side_effect = locator
+            return item
+
+        items = [make_item(lbl, val) for lbl, val in entries]
+        loc = MagicMock()
+        loc.all.return_value = items
+        mock_page.locator.return_value = loc
+        return mock_page
+
+    def test_recovers_shares_when_only_pct_survived_collapse(self):
+        """The percentage survived in stats; shares must come from the page."""
+        page = self._page_with_free_float([
+            ("Free Float", "1,234,567"),
+            ("Free Float", "45.6%"),
+        ])
+        stats = {"free float": "45.6%"}  # label collapse kept only the percentage
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 1234567
+        assert pct == 45.6
+
+    def test_recovers_pct_when_only_shares_survived_collapse(self):
+        """The shares survived in stats; percentage must come from the page."""
+        page = self._page_with_free_float([
+            ("Free Float", "1,234,567"),
+            ("Free Float", "45.6%"),
+        ])
+        stats = {"free float": "1,234,567"}  # collapse kept only the share count
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 1234567
+        assert pct == 45.6
+
+    def test_no_rescan_needed_when_both_present(self):
+        """Both values already available means no page scan is required."""
+        page = MagicMock()
+        stats = {"free float %": "45.6%", "free float shares": "1,234,567"}
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 1234567
+        assert pct == 45.6
+        page.locator.assert_not_called()
+
+    def test_returns_none_when_absent(self):
+        page = self._page_with_free_float([("Volume", "4,496,408")])
+        shares, pct = _extract_free_float(page, {}, "TEST")
+        assert shares is None
+        assert pct is None
 
 
 # ---------- Integration tests (require network) ----------
