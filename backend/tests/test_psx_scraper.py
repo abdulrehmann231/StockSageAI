@@ -16,6 +16,7 @@ import pytest
 
 from scrapers.psx_prices import (
     _extract_52w_range,
+    _extract_free_float,
     _parse_range_text,
     _read_all_stats,
     _to_float,
@@ -197,6 +198,67 @@ class TestRead52wRange:
         low, high = _read_52w_range(mock_page, "NESTLE")
         assert low == 6402.02
         assert high == 10524.97
+
+
+class TestExtractFreeFloat:
+    """Tests for _extract_free_float duplicate-label handling (issue #17)."""
+
+    @staticmethod
+    def _page_with_free_float(shares_text: str, pct_text: str) -> MagicMock:
+        """Build a mock page whose .stats_item elements list Free Float twice."""
+        page = MagicMock()
+
+        def make_item(label: str, value: str) -> MagicMock:
+            item = MagicMock()
+            item.locator.return_value.first.text_content.side_effect = [label, value]
+            return item
+
+        items = [
+            make_item("Free Float", shares_text),
+            make_item("Free Float (%)", pct_text),
+        ]
+        page.locator.return_value.all.return_value = items
+        return page
+
+    def test_stats_has_both_no_rescan(self):
+        """When both values survive in the dict, the page is never touched."""
+        stats = {"free float": "123,000,000", "free float %": "45.5%"}
+        page = MagicMock()
+        shares, pct = _extract_free_float(stats, page, "TEST")
+        assert shares == 123_000_000
+        assert pct == 45.5
+        page.locator.assert_not_called()
+
+    def test_dict_collapse_keeps_percentage_rescans_shares(self):
+        """The duplicate label collapsed to just the percentage -> recover shares."""
+        # Only the percentage survived the dict collapse.
+        stats = {"free float": "45.5%"}
+        page = self._page_with_free_float("123,000,000", "45.5%")
+        shares, pct = _extract_free_float(stats, page, "TEST")
+        assert shares == 123_000_000
+        assert pct == 45.5
+
+    def test_dict_collapse_keeps_shares_rescans_percentage(self):
+        """The duplicate label collapsed to just the shares -> recover percentage."""
+        stats = {"free float": "123,000,000"}
+        page = self._page_with_free_float("123,000,000", "45.5%")
+        shares, pct = _extract_free_float(stats, page, "TEST")
+        assert shares == 123_000_000
+        assert pct == 45.5
+
+    def test_no_free_float_anywhere(self):
+        stats = {"open": "100"}
+        page = MagicMock()
+        page.locator.return_value.all.return_value = []
+        shares, pct = _extract_free_float(stats, page, "TEST")
+        assert shares is None
+        assert pct is None
+
+    def test_no_page_uses_stats_only(self):
+        stats = {"free float": "45.5%"}
+        shares, pct = _extract_free_float(stats, None, "TEST")
+        assert shares is None
+        assert pct == 45.5
 
 
 # ---------- Integration tests (require network) ----------
