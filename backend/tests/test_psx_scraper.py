@@ -16,6 +16,7 @@ import pytest
 
 from scrapers.psx_prices import (
     _extract_52w_range,
+    _extract_free_float,
     _parse_range_text,
     _read_all_stats,
     _to_float,
@@ -197,6 +198,68 @@ class TestRead52wRange:
         low, high = _read_52w_range(mock_page, "NESTLE")
         assert low == 6402.02
         assert high == 10524.97
+
+
+class TestExtractFreeFloat:
+    """Tests for _extract_free_float duplicate-label handling.
+
+    On the live PSX page, ``Free Float`` appears twice under the same label —
+    once as absolute shares and once as a percentage — so the label-keyed stats
+    dict only retains the last one. The helper must recover both.
+    """
+
+    @staticmethod
+    def _page_with_free_float(pairs):
+        """Build a mock page whose .stats_item elements yield ``pairs``."""
+        mock_page = MagicMock()
+        mock_items = MagicMock()
+
+        items = []
+        for label, value in pairs:
+            item = MagicMock()
+            item.locator.return_value.first.text_content.side_effect = [label, value]
+            items.append(item)
+
+        mock_items.all.return_value = items
+        mock_page.locator.return_value = mock_items
+        return mock_page
+
+    def test_recovers_shares_when_stats_only_kept_percentage(self):
+        """The regression: stats dict collapsed to just '50.00%'."""
+        page = self._page_with_free_float(
+            [("Free Float", "268,313,234"), ("Free Float", "50.00%")]
+        )
+        stats = {"free float": "50.00%"}  # shares lost to dict collapse
+
+        shares, pct = _extract_free_float(page, stats, "ENGRO")
+        assert shares == 268_313_234
+        assert pct == 50.0
+
+    def test_recovers_percentage_when_stats_only_kept_shares(self):
+        page = self._page_with_free_float(
+            [("Free Float", "268,313,234"), ("Free Float", "50.00%")]
+        )
+        stats = {"free float": "268,313,234"}
+
+        shares, pct = _extract_free_float(page, stats, "ENGRO")
+        assert shares == 268_313_234
+        assert pct == 50.0
+
+    def test_uses_stats_without_rescanning_when_both_present(self):
+        """If both values somehow survive in stats, no page scan is needed."""
+        page = MagicMock()
+        stats = {"free float": "50.00%", "free float ": "268,313,234"}
+
+        shares, pct = _extract_free_float(page, stats, "ENGRO")
+        assert shares == 268_313_234
+        assert pct == 50.0
+        page.locator.assert_not_called()
+
+    def test_returns_none_when_absent(self):
+        page = self._page_with_free_float([("Open", "100.0")])
+        shares, pct = _extract_free_float(page, {}, "ENGRO")
+        assert shares is None
+        assert pct is None
 
 
 # ---------- Integration tests (require network) ----------
