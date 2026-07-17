@@ -16,6 +16,7 @@ import pytest
 
 from scrapers.psx_prices import (
     _extract_52w_range,
+    _extract_free_float,
     _parse_range_text,
     _read_all_stats,
     _to_float,
@@ -197,6 +198,91 @@ class TestRead52wRange:
         low, high = _read_52w_range(mock_page, "NESTLE")
         assert low == 6402.02
         assert high == 10524.97
+
+
+def _make_stats_item(label: str, value: str):
+    """Build a mock .stats_item whose label/value locators return the given text."""
+    label_elem = MagicMock()
+    label_elem.text_content.return_value = label
+    value_elem = MagicMock()
+    value_elem.text_content.return_value = value
+
+    def locator(selector):
+        loc = MagicMock()
+        loc.first = label_elem if selector == ".stats_label" else value_elem
+        return loc
+
+    item = MagicMock()
+    item.locator.side_effect = locator
+    return item
+
+
+def _make_page_with_items(items):
+    """Build a mock page whose .stats_item locator .all() returns `items`."""
+    page = MagicMock()
+    loc = MagicMock()
+    loc.all.return_value = items
+    page.locator.return_value = loc
+    return page
+
+
+class TestExtractFreeFloat:
+    """Tests for _extract_free_float duplicate-label recovery (issue #17)."""
+
+    def test_recovers_shares_when_stats_kept_only_percentage(self):
+        """The percentage row overwrote the shares row in the stats dict."""
+        stats = {"free float": "45%"}
+        page = _make_page_with_items([
+            _make_stats_item("Free Float", "1,000,000"),
+            _make_stats_item("Free Float", "45%"),
+        ])
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 1_000_000
+        assert pct == 45.0
+
+    def test_recovers_percentage_when_stats_kept_only_shares(self):
+        """The shares row overwrote the percentage row in the stats dict."""
+        stats = {"free float": "1,000,000"}
+        page = _make_page_with_items([
+            _make_stats_item("Free Float", "1,000,000"),
+            _make_stats_item("Free Float", "45%"),
+        ])
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 1_000_000
+        assert pct == 45.0
+
+    def test_returns_both_from_page_when_stats_empty(self):
+        stats: dict[str, str] = {}
+        page = _make_page_with_items([
+            _make_stats_item("Free Float", "2,500,000"),
+            _make_stats_item("Free Float", "62.5%"),
+            _make_stats_item("Volume", "4,496,408"),
+        ])
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 2_500_000
+        assert pct == 62.5
+
+    def test_returns_none_when_no_free_float_present(self):
+        stats = {"volume": "4,496,408"}
+        page = _make_page_with_items([_make_stats_item("Volume", "4,496,408")])
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares is None
+        assert pct is None
+
+    def test_no_rescan_when_both_present_in_stats(self):
+        """When stats somehow holds both, the page is never re-scanned."""
+        # Two distinct normalized keys both containing "free float".
+        stats = {"free float": "3,000,000", "free float %": "30%"}
+        page = _make_page_with_items([])
+
+        shares, pct = _extract_free_float(page, stats, "TEST")
+        assert shares == 3_000_000
+        assert pct == 30.0
+        page.locator.assert_not_called()
 
 
 # ---------- Integration tests (require network) ----------
