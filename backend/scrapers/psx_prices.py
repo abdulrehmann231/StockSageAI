@@ -199,6 +199,61 @@ def _extract_52w_range(stats: dict[str, str], ticker: str) -> tuple[float | None
     return None, None
 
 
+def _extract_free_float(
+    page: Page, stats: dict[str, str], ticker: str
+) -> tuple[int | None, float | None]:
+    """Extract free-float share count and percentage.
+
+    The PSX company page renders TWO ``stats_item`` elements that both carry the
+    label "Free Float": one holds the absolute share count, the other the
+    percentage. ``_read_all_stats`` keys everything by normalized label, so the
+    second entry overwrites the first and the stats dict can only ever surface
+    ONE of the two values (whichever appears last on the page). That collapse is
+    why ``free_float_shares`` used to come back empty.
+
+    We therefore scan the page items directly first (so both entries are seen),
+    then fall back to the stats dict for anything the page scan missed.
+    """
+    free_float_shares: int | None = None
+    free_float_pct: float | None = None
+
+    try:
+        ff_items = page.locator(".stats_item").all()
+        for item in ff_items:
+            try:
+                label_elem = item.locator(".stats_label").first
+                label = (label_elem.text_content(timeout=1_000) or "").strip().lower()
+                if "free float" not in label:
+                    continue
+                value_elem = item.locator(".stats_value").first
+                value = (value_elem.text_content(timeout=1_000) or "").strip()
+                if not value:
+                    continue
+                if "%" in value:
+                    if free_float_pct is None:
+                        free_float_pct = _to_float(value)
+                elif free_float_shares is None:
+                    free_float_shares = _to_int(value)
+            except Exception:
+                continue
+    except Exception as exc:
+        logger.debug("[%s] Failed to extract free float from page: %s", ticker, exc)
+
+    # Fill any still-missing value from the stats dict (best effort - the dict
+    # only retains one of the two duplicate "Free Float" entries).
+    if free_float_shares is None or free_float_pct is None:
+        for key in stats:
+            if "free float" in key:
+                value_str = stats[key]
+                if "%" in value_str:
+                    if free_float_pct is None:
+                        free_float_pct = _to_float(value_str)
+                elif free_float_shares is None:
+                    free_float_shares = _to_int(value_str)
+
+    return free_float_shares, free_float_pct
+
+
 def _scrape_page(page: Page, ticker: str, url: str, timeout_ms: int) -> dict[str, Any]:
     """Core scraping logic for a PSX stock page with complete data extraction."""
 
@@ -306,40 +361,9 @@ def _scrape_page(page: Page, ticker: str, url: str, timeout_ms: int) -> dict[str
             if total_shares:
                 break
 
-    # Free Float - need to handle multiple entries with same label
-    # One shows absolute shares, one shows percentage
-    free_float_shares = None
-    free_float_pct = None
-
-    # Try to extract from stats dict first (most reliable)
-    for key in stats:
-        if "free float" in key:
-            value_str = stats[key]
-            if "%" in value_str:
-                free_float_pct = _to_float(value_str)
-            elif not free_float_shares:
-                free_float_shares = _to_int(value_str)
-
-    # If not found in stats, iterate through page items directly
-    if free_float_shares is None and free_float_pct is None:
-        try:
-            ff_items = page.locator(".stats_item").all()
-            for item in ff_items:
-                try:
-                    label_elem = item.locator(".stats_label").first
-                    label = (label_elem.text_content(timeout=1_000) or "").strip().lower()
-                    if "free float" not in label:
-                        continue
-                    value_elem = item.locator(".stats_value").first
-                    value = (value_elem.text_content(timeout=1_000) or "").strip()
-                    if "%" in value:
-                        free_float_pct = _to_float(value)
-                    elif value and not free_float_shares:
-                        free_float_shares = _to_int(value)
-                except Exception:
-                    continue
-        except Exception as exc:
-            logger.debug("[%s] Failed to extract free float from page: %s", ticker, exc)
+    # Free Float - the PSX page exposes TWO stat items both labelled
+    # "Free Float" (share count + percentage), which the stats dict collapses.
+    free_float_shares, free_float_pct = _extract_free_float(page, stats, ticker)
 
     # EPS - look in stats first, then in page text (Financials table)
     eps = None

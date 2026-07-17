@@ -16,6 +16,7 @@ import pytest
 
 from scrapers.psx_prices import (
     _extract_52w_range,
+    _extract_free_float,
     _parse_range_text,
     _read_all_stats,
     _to_float,
@@ -197,6 +198,74 @@ class TestRead52wRange:
         low, high = _read_52w_range(mock_page, "NESTLE")
         assert low == 6402.02
         assert high == 10524.97
+
+
+def _make_ff_item(label: str, value: str):
+    """Build a mock .stats_item whose label/value locators return given text."""
+    item = MagicMock()
+
+    def locator(selector):
+        loc = MagicMock()
+        if "label" in selector:
+            loc.first.text_content.return_value = label
+        else:
+            loc.first.text_content.return_value = value
+        return loc
+
+    item.locator.side_effect = locator
+    return item
+
+
+class TestExtractFreeFloat:
+    """Tests for _extract_free_float.
+
+    Regression: the PSX page has two 'Free Float' stat items (share count +
+    percentage). The stats dict collapses them to one key, so the share count
+    used to come back empty. Both values must now be recovered.
+    """
+
+    def test_recovers_both_shares_and_pct_from_page(self):
+        mock_page = MagicMock()
+        mock_page.locator.return_value.all.return_value = [
+            _make_ff_item("Free Float", "268,313,234"),
+            _make_ff_item("Free Float", "50.00%"),
+        ]
+        # Stats dict only kept the percentage (the collapse that caused the bug).
+        stats = {"free float": "50.00%"}
+
+        shares, pct = _extract_free_float(mock_page, stats, "ENGRO")
+        assert shares == 268_313_234
+        assert pct == 50.0
+
+    def test_recovers_shares_when_pct_listed_first(self):
+        mock_page = MagicMock()
+        mock_page.locator.return_value.all.return_value = [
+            _make_ff_item("Free Float", "50.00%"),
+            _make_ff_item("Free Float", "268,313,234"),
+        ]
+        stats = {"free float": "268,313,234"}
+
+        shares, pct = _extract_free_float(mock_page, stats, "ENGRO")
+        assert shares == 268_313_234
+        assert pct == 50.0
+
+    def test_falls_back_to_stats_dict_when_page_scan_empty(self):
+        mock_page = MagicMock()
+        mock_page.locator.return_value.all.return_value = []
+        stats = {"free float": "50.00%"}
+
+        shares, pct = _extract_free_float(mock_page, stats, "ENGRO")
+        assert pct == 50.0
+        assert shares is None
+
+    def test_returns_none_when_no_free_float_anywhere(self):
+        mock_page = MagicMock()
+        mock_page.locator.return_value.all.return_value = [
+            _make_ff_item("Open", "481.99"),
+        ]
+        shares, pct = _extract_free_float(mock_page, {}, "ENGRO")
+        assert shares is None
+        assert pct is None
 
 
 # ---------- Integration tests (require network) ----------
